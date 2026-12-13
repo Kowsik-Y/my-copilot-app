@@ -1,0 +1,28 @@
+[
+  {
+    "description": "Current sprint tasks",
+    "value": [
+      {
+        "id": "TASK-101",
+        "title": "Wire CopilotKit Intelligence runtime",
+        "status": "done",
+        "priority": "high",
+        "owner": "Alex Rivera"
+      },
+      {
+        "id": "TASK-102",
+        "title": "Add persistent threads drawer",
+        "status": "in_progress",
+        "priority": "high",
+        "owner": "Samira Patel"
+      },
+      {
+        "id": "TASK-103",
+        "title": "Verify NVIDIA NIM Llama 3.1 tool calls",
+        "status": "todo",
+        "priority": "medium",
+        "owner": "Jordan Lee"
+      }
+    ]
+  }
+]

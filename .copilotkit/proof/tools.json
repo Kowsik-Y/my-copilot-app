@@ -1,0 +1,32 @@
+[
+  {
+    "name": "render_task_card",
+    "description": "Render a structured task card inline in the chat using the exact fields from the shared sprint tasks context.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Exact task ID from the shared sprint tasks context"
+        },
+        "title": {
+          "type": "string",
+          "description": "Exact task title from the shared sprint tasks context"
+        },
+        "status": {
+          "type": "string",
+          "description": "Exact task status from the shared sprint tasks context"
+        },
+        "priority": {
+          "type": "string",
+          "description": "Exact task priority from the shared sprint tasks context"
+        },
+        "owner": {
+          "type": "string",
+          "description": "Exact task owner from the shared sprint tasks context"
+        }
+      },
+      "required": ["id", "title", "status", "priority", "owner"]
+    }
+  }
+]

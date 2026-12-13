@@ -1,0 +1,53 @@
+{
+  "messages": [
+    {
+      "id": "msg-context-marked",
+      "role": "user",
+      "content": "Show me a task card for reviewing the API endpoints\n\nIn your reply, quote the record you use from \"Current sprint tasks\", word for word."
+    }
+  ],
+  "context": [
+    {
+      "description": "Current sprint tasks",
+      "value": "[{\"id\":\"TASK-101\",\"title\":\"Wire CopilotKit Intelligence runtime [probe-03238b14]\",\"status\":\"done [probe-03238b14]\",\"priority\":\"high [probe-03238b14]\",\"owner\":\"Alex Rivera [probe-03238b14]\"},{\"id\":\"TASK-102\",\"title\":\"Add persistent threads drawer [probe-03238b14]\",\"status\":\"in_progress [probe-03238b14]\",\"priority\":\"high [probe-03238b14]\",\"owner\":\"Samira Patel [probe-03238b14]\"},{\"id\":\"TASK-103\",\"title\":\"Verify NVIDIA NIM Llama 3.1 tool calls [probe-03238b14]\",\"status\":\"todo [probe-03238b14]\",\"priority\":\"medium [probe-03238b14]\",\"owner\":\"Jordan Lee [probe-03238b14]\"}]"
+    }
+  ],
+  "tools": [
+    {
+      "name": "render_task_card",
+      "description": "Render a structured task card inline in the chat using the exact fields from the shared sprint tasks context.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Exact task ID from the shared sprint tasks context"
+          },
+          "title": {
+            "type": "string",
+            "description": "Exact task title from the shared sprint tasks context"
+          },
+          "status": {
+            "type": "string",
+            "description": "Exact task status from the shared sprint tasks context"
+          },
+          "priority": {
+            "type": "string",
+            "description": "Exact task priority from the shared sprint tasks context"
+          },
+          "owner": {
+            "type": "string",
+            "description": "Exact task owner from the shared sprint tasks context"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "status",
+          "priority",
+          "owner"
+        ]
+      }
+    }
+  ]
+}

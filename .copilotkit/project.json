@@ -1,0 +1,8 @@
+{
+  "projectId": "26406",
+  "projectSlug": "my-copilot-app",
+  "clerkOrgId": "org_3NHvsp0wdM7dgyrIYW4WLOO8sHu",
+  "telemetryBindingId": "86264585-dc69-48f8-a358-f4d75d1e939b",
+  "runtimeUrl": "http://localhost:3000/api/copilotkit",
+  "apiKeyDirectory": "."
+}
