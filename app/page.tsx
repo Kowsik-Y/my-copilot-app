@@ -1,29 +1,59 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   CopilotChatConfigurationProvider,
   CopilotChatInput,
   type CopilotChatInputProps,
-  CopilotSidebar,
+  CopilotPopup,
   CopilotThreadsDrawer,
   ToolCallStatus,
   useAgent,
   useAgentContext,
   useComponent,
   useConfigureSuggestions,
+  useCopilotChatConfiguration,
   useCopilotKit,
   useFrontendTool,
   useHumanInTheLoop,
 } from "@copilotkit/react-core/v2";
 import { z } from "zod";
 
+type TaskStatus = "todo" | "in_progress" | "done";
+type TaskPriority = "low" | "medium" | "high";
+type ViewMode = "list" | "kanban";
+
 type SprintTask = {
   id: string;
   title: string;
-  status: "todo" | "in_progress" | "done";
-  priority: "low" | "medium" | "high";
+  status: TaskStatus;
+  priority: TaskPriority;
   owner: string;
+  dueDate?: string;
+};
+
+type WorkspaceFilters = {
+  search: string;
+  priority: "all" | TaskPriority;
+  status: "all" | TaskStatus;
+  owner: string;
+};
+
+const STORAGE_KEY = "sprint_workspace_state_v1";
+
+const DEFAULT_FILTERS: WorkspaceFilters = {
+  search: "",
+  priority: "all",
+  status: "all",
+  owner: "all",
 };
 
 const INITIAL_TASKS: SprintTask[] = [
@@ -33,6 +63,7 @@ const INITIAL_TASKS: SprintTask[] = [
     status: "done",
     priority: "high",
     owner: "Alex Rivera",
+    dueDate: "2026-12-12",
   },
   {
     id: "TASK-102",
@@ -40,6 +71,7 @@ const INITIAL_TASKS: SprintTask[] = [
     status: "in_progress",
     priority: "high",
     owner: "Samira Patel",
+    dueDate: "2026-12-15",
   },
   {
     id: "TASK-103",
@@ -47,6 +79,25 @@ const INITIAL_TASKS: SprintTask[] = [
     status: "todo",
     priority: "medium",
     owner: "Jordan Lee",
+    dueDate: "2026-12-18",
+  },
+];
+
+const KANBAN_COLUMNS: { key: TaskStatus; label: string; accent: string }[] = [
+  {
+    key: "todo",
+    label: "Todo",
+    accent: "bg-zinc-400 dark:bg-zinc-500",
+  },
+  {
+    key: "in_progress",
+    label: "In Progress",
+    accent: "bg-amber-500",
+  },
+  {
+    key: "done",
+    label: "Done",
+    accent: "bg-emerald-500",
   },
 ];
 
@@ -64,6 +115,10 @@ const taskCardPropsSchema = z.object({
   owner: z
     .string()
     .describe("Exact task owner from the shared sprint tasks context"),
+  dueDate: z
+    .string()
+    .optional()
+    .describe("Optional due date from the shared sprint tasks context"),
 });
 
 const todoItemInputSchema = z.object({
@@ -77,6 +132,10 @@ const todoItemInputSchema = z.object({
     .enum(["todo", "in_progress", "done"])
     .default("todo")
     .describe("Initial status of the task"),
+  dueDate: z
+    .string()
+    .optional()
+    .describe("Optional due date (e.g. YYYY-MM-DD or short label)"),
 });
 
 const sprintSummaryPropsSchema = z.object({
@@ -86,6 +145,38 @@ const sprintSummaryPropsSchema = z.object({
   todo: z.number().describe("Number of tasks with status todo"),
   highPriority: z.number().describe("Number of high priority tasks"),
 });
+
+function priorityBadgeClass(priority: string) {
+  if (priority === "high") {
+    return "bg-rose-100 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300";
+  }
+  if (priority === "medium") {
+    return "bg-amber-100 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300";
+  }
+  return "bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300";
+}
+
+function statusBadgeClass(status: TaskStatus) {
+  if (status === "done") {
+    return "bg-emerald-100 text-emerald-800 hover:bg-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-900/60";
+  }
+  if (status === "in_progress") {
+    return "bg-amber-100 text-amber-800 hover:bg-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-900/60";
+  }
+  return "bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700";
+}
+
+function computeNextId(list: SprintTask[]): number {
+  let maxNum = 103;
+  for (const t of list) {
+    const match = /^TASK-(\d+)$/i.exec(t.id);
+    if (match) {
+      const num = Number.parseInt(match[1], 10);
+      if (!Number.isNaN(num) && num > maxNum) maxNum = num;
+    }
+  }
+  return maxNum + 1;
+}
 
 function SprintSummaryCard({
   total,
@@ -149,6 +240,7 @@ function TaskCard({
   status,
   priority,
   owner,
+  dueDate,
 }: z.infer<typeof taskCardPropsSchema>) {
   return (
     <div className="my-2 rounded-lg border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
@@ -156,16 +248,21 @@ function TaskCard({
         <span className="font-mono text-xs font-medium text-zinc-500 dark:text-zinc-400">
           {id}
         </span>
-        <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 text-xs font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+        <span
+          className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${priorityBadgeClass(
+            priority,
+          )}`}
+        >
           {priority}
         </span>
       </div>
       <h3 className="mt-1.5 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
         {title}
       </h3>
-      <div className="mt-3 flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
         <span>Status: {status}</span>
         <span>Owner: {owner}</span>
+        {dueDate && <span>Due: {dueDate}</span>}
       </div>
     </div>
   );
@@ -193,14 +290,119 @@ function LiveTaskSync({
   return null;
 }
 
+function TaskEditForm({
+  task,
+  onSave,
+  onCancel,
+}: {
+  task: SprintTask;
+  onSave: (updated: SprintTask) => void;
+  onCancel: () => void;
+}) {
+  const [title, setTitle] = useState(task.title);
+  const [owner, setOwner] = useState(task.owner);
+  const [priority, setPriority] = useState<TaskPriority>(task.priority);
+  const [status, setStatus] = useState<TaskStatus>(task.status);
+  const [dueDate, setDueDate] = useState(task.dueDate ?? "");
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim()) return;
+    onSave({
+      ...task,
+      title: title.trim(),
+      owner: owner.trim() || "Unassigned",
+      priority,
+      status,
+      dueDate: dueDate.trim() || undefined,
+    });
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="w-full space-y-2.5">
+      <div className="flex items-center justify-between">
+        <span className="font-mono text-xs font-medium text-zinc-500 dark:text-zinc-400">
+          Editing {task.id}
+        </span>
+      </div>
+      <input
+        type="text"
+        value={title}
+        onChange={(e) => setTitle(e.target.value)}
+        placeholder="Task title"
+        className="w-full rounded-md border border-zinc-300 bg-zinc-50 px-2.5 py-1.5 text-sm text-zinc-900 focus:border-zinc-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+      />
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <input
+          type="text"
+          value={owner}
+          onChange={(e) => setOwner(e.target.value)}
+          placeholder="Owner"
+          className="rounded-md border border-zinc-300 bg-zinc-50 px-2.5 py-1.5 text-xs text-zinc-900 focus:border-zinc-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+        />
+        <select
+          value={priority}
+          onChange={(e) => setPriority(e.target.value as TaskPriority)}
+          className="rounded-md border border-zinc-300 bg-zinc-50 px-2 py-1.5 text-xs text-zinc-900 focus:border-zinc-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+        >
+          <option value="low">Priority: low</option>
+          <option value="medium">Priority: medium</option>
+          <option value="high">Priority: high</option>
+        </select>
+        <select
+          value={status}
+          onChange={(e) => setStatus(e.target.value as TaskStatus)}
+          className="rounded-md border border-zinc-300 bg-zinc-50 px-2 py-1.5 text-xs text-zinc-900 focus:border-zinc-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+        >
+          <option value="todo">Status: todo</option>
+          <option value="in_progress">Status: in_progress</option>
+          <option value="done">Status: done</option>
+        </select>
+        <input
+          type="date"
+          value={dueDate}
+          onChange={(e) => setDueDate(e.target.value)}
+          className="rounded-md border border-zinc-300 bg-zinc-50 px-2 py-1.5 text-xs text-zinc-900 focus:border-zinc-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+        />
+      </div>
+      <div className="flex items-center justify-end gap-2 pt-1">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="rounded-md border border-zinc-300 bg-white px-2.5 py-1 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+        >
+          Cancel
+        </button>
+        <button
+          type="submit"
+          className="rounded-md bg-zinc-900 px-3 py-1 text-xs font-medium text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-300"
+        >
+          Save
+        </button>
+      </div>
+    </form>
+  );
+}
+
 function SprintWorkspace({
   attachedText,
   onAttachText,
+  isHistoryOpen,
+  onToggleHistory,
 }: {
   attachedText: string | null;
   onAttachText: (text: string) => void;
+  isHistoryOpen: boolean;
+  onToggleHistory: () => void;
 }) {
   const [tasks, setTasks] = useState<SprintTask[]>(INITIAL_TASKS);
+  const [viewMode, setViewMode] = useState<ViewMode>("list");
+  const [filters, setFilters] = useState<WorkspaceFilters>(DEFAULT_FILTERS);
+  const [isHydrated, setIsHydrated] = useState(false);
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
+  const [dragOverColumn, setDragOverColumn] = useState<TaskStatus | null>(null);
+
   const [streamingTasks, setStreamingTasks] = useState<Partial<SprintTask>[]>(
     [],
   );
@@ -216,12 +418,102 @@ function SprintWorkspace({
   const workspaceRef = useRef<HTMLElement>(null);
   const nextIdRef = useRef(104);
 
+  // Hydrate persisted state from localStorage on mount
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          tasks?: SprintTask[];
+          viewMode?: ViewMode;
+          nextId?: number;
+        };
+        if (Array.isArray(parsed.tasks)) {
+          setTasks(parsed.tasks);
+          nextIdRef.current = Math.max(
+            parsed.nextId ?? 104,
+            computeNextId(parsed.tasks),
+          );
+        }
+        if (parsed.viewMode === "list" || parsed.viewMode === "kanban") {
+          setViewMode(parsed.viewMode);
+        }
+      }
+    } catch {
+      // Ignore corrupt storage entries and fall back to defaults
+    } finally {
+      setIsHydrated(true);
+    }
+  }, []);
+
+  // Persist tasks and viewMode whenever they change after hydration
+  useEffect(() => {
+    if (!isHydrated) return;
+    try {
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          tasks,
+          viewMode,
+          nextId: nextIdRef.current,
+        }),
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [tasks, viewMode, isHydrated]);
+
   const { copilotkit } = useCopilotKit();
   const { agent, isReady } = useAgent();
 
+  const distinctOwners = useMemo(() => {
+    const owners = new Set<string>();
+    for (const t of tasks) {
+      if (t.owner.trim()) owners.add(t.owner.trim());
+    }
+    return Array.from(owners).sort();
+  }, [tasks]);
+
+  const filteredTasks = useMemo(() => {
+    const query = filters.search.trim().toLowerCase();
+    return tasks.filter((task) => {
+      if (filters.priority !== "all" && task.priority !== filters.priority) {
+        return false;
+      }
+      if (filters.status !== "all" && task.status !== filters.status) {
+        return false;
+      }
+      if (filters.owner !== "all" && task.owner !== filters.owner) {
+        return false;
+      }
+      if (query) {
+        const haystack =
+          `${task.id} ${task.title} ${task.owner} ${task.dueDate ?? ""}`.toLowerCase();
+        if (!haystack.includes(query)) return false;
+      }
+      return true;
+    });
+  }, [tasks, filters]);
+
+  const hasActiveFilters =
+    filters.search.trim() !== "" ||
+    filters.priority !== "all" ||
+    filters.status !== "all" ||
+    filters.owner !== "all";
+
   useAgentContext({
-    description: "Current sprint tasks",
+    description: "Current sprint tasks persisted in the workspace",
     value: tasks,
+  });
+
+  useAgentContext({
+    description: "Current workspace view mode (list or kanban) and active filters",
+    value: {
+      viewMode,
+      filters,
+      visibleTaskCount: filteredTasks.length,
+      totalTaskCount: tasks.length,
+    },
   });
 
   useAgentContext({
@@ -248,16 +540,16 @@ function SprintWorkspace({
   useConfigureSuggestions({
     suggestions: [
       {
-        title: "Generate Todo List",
-        message: "Create a todo list for launching a Next.js AI app",
+        title: "Switch to Kanban",
+        message: "Switch the workspace to Kanban board view",
+      },
+      {
+        title: "Filter High Priority",
+        message: "Filter the workspace to show only high priority tasks",
       },
       {
         title: "Sprint Summary",
         message: "Show a sprint summary breakdown of my current tasks",
-      },
-      {
-        title: "Show Task Card",
-        message: "Show me a task card for TASK-101",
       },
       {
         title: "Delete Task (HITL)",
@@ -398,6 +690,7 @@ function SprintWorkspace({
           priority: item.priority ?? "medium",
           owner: item.owner ?? "Unassigned",
           status: item.status ?? "todo",
+          dueDate: item.dueDate,
         };
       });
 
@@ -453,6 +746,7 @@ function SprintWorkspace({
         priority: item.priority ?? "medium",
         owner: item.owner ?? "Unassigned",
         status: item.status ?? "todo",
+        dueDate: item.dueDate,
       };
       setTasks((prev) => [...prev, created]);
       setStreamingTasks([]);
@@ -468,6 +762,7 @@ function SprintWorkspace({
               priority: args.priority,
               owner: args.owner,
               status: args.status,
+              dueDate: args.dueDate,
             },
           ]
         : [];
@@ -514,8 +809,109 @@ function SprintWorkspace({
     },
   });
 
+  useFrontendTool({
+    name: "update_task",
+    description:
+      "Edit one or more fields (title, status, priority, owner, dueDate) of an existing task by its ID.",
+    parameters: z.object({
+      id: z.string().describe("Exact task ID such as TASK-101"),
+      title: z.string().optional().describe("Updated title"),
+      status: z
+        .enum(["todo", "in_progress", "done"])
+        .optional()
+        .describe("Updated status"),
+      priority: z
+        .enum(["low", "medium", "high"])
+        .optional()
+        .describe("Updated priority"),
+      owner: z.string().optional().describe("Updated owner/assignee name"),
+      dueDate: z
+        .string()
+        .optional()
+        .describe("Updated due date (e.g. YYYY-MM-DD), or empty string to clear"),
+    }),
+    handler: async ({ id, title, status, priority, owner, dueDate }) => {
+      let updated: SprintTask | undefined;
+      setTasks((prev) =>
+        prev.map((task) => {
+          if (task.id !== id) return task;
+          updated = {
+            ...task,
+            ...(title !== undefined ? { title } : {}),
+            ...(status !== undefined ? { status } : {}),
+            ...(priority !== undefined ? { priority } : {}),
+            ...(owner !== undefined ? { owner } : {}),
+            ...(dueDate !== undefined
+              ? { dueDate: dueDate.trim() || undefined }
+              : {}),
+          };
+          return updated;
+        }),
+      );
+      if (updated) markNewlyAdded([id]);
+      return updated ?? { error: `Task ${id} not found` };
+    },
+  });
+
+  useFrontendTool({
+    name: "set_workspace_view",
+    description:
+      "Switch the workspace between 'list' and 'kanban' board views and/or apply search, priority, status, or owner filters. Pass resetFilters=true to clear all active filters.",
+    parameters: z.object({
+      viewMode: z
+        .enum(["list", "kanban"])
+        .optional()
+        .describe("Workspace layout view mode"),
+      search: z
+        .string()
+        .optional()
+        .describe("Search text filter matching title, ID, or owner"),
+      priority: z
+        .enum(["all", "low", "medium", "high"])
+        .optional()
+        .describe("Filter by task priority, or 'all'"),
+      status: z
+        .enum(["all", "todo", "in_progress", "done"])
+        .optional()
+        .describe("Filter by task status, or 'all'"),
+      owner: z
+        .string()
+        .optional()
+        .describe("Filter by exact owner name, or 'all'"),
+      resetFilters: z
+        .boolean()
+        .optional()
+        .describe("Set true to clear all filters back to showing all tasks"),
+    }),
+    handler: async ({
+      viewMode: nextView,
+      search,
+      priority,
+      status,
+      owner,
+      resetFilters,
+    }) => {
+      if (nextView) setViewMode(nextView);
+      if (resetFilters) {
+        setFilters(DEFAULT_FILTERS);
+      } else {
+        setFilters((prev) => ({
+          search: search !== undefined ? search : prev.search,
+          priority: priority !== undefined ? priority : prev.priority,
+          status: status !== undefined ? status : prev.status,
+          owner: owner !== undefined ? owner : prev.owner,
+        }));
+      }
+      return {
+        applied: true,
+        viewMode: nextView ?? viewMode,
+        resetFilters: Boolean(resetFilters),
+      };
+    },
+  });
+
   const cycleStatus = (id: string) => {
-    const order: SprintTask["status"][] = ["todo", "in_progress", "done"];
+    const order: TaskStatus[] = ["todo", "in_progress", "done"];
     setTasks((prev) =>
       prev.map((task) => {
         if (task.id !== id) return task;
@@ -523,6 +919,24 @@ function SprintWorkspace({
         return { ...task, status: next };
       }),
     );
+  };
+
+  const moveTaskToStatus = (id: string, status: TaskStatus) => {
+    setTasks((prev) =>
+      prev.map((task) => (task.id === id ? { ...task, status } : task)),
+    );
+  };
+
+  const handleSaveEditedTask = (updated: SprintTask) => {
+    setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    setEditingTaskId(null);
+    markNewlyAdded([updated.id]);
+  };
+
+  const handleResetSampleTasks = () => {
+    setTasks(INITIAL_TASKS);
+    setFilters(DEFAULT_FILTERS);
+    nextIdRef.current = 104;
   };
 
   const sendToAgent = useCallback(
@@ -574,13 +988,19 @@ function SprintWorkspace({
     setSelectionBar({
       text,
       top: Math.max(8, rect.bottom - containerRect.top + container.scrollTop + 8),
-      left: Math.max(16, Math.min(rect.left - containerRect.left, containerRect.width - 240)),
+      left: Math.max(
+        16,
+        Math.min(rect.left - containerRect.left, containerRect.width - 240),
+      ),
     });
   }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setSelectionBar(null);
+      if (e.key === "Escape") {
+        setSelectionBar(null);
+        setEditingTaskId(null);
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -598,7 +1018,7 @@ function SprintWorkspace({
       ref={workspaceRef}
       onMouseUp={handleSelectionCheck}
       onKeyUp={handleSelectionCheck}
-      className="relative flex-1 overflow-y-auto bg-zinc-50 p-8 dark:bg-zinc-950"
+      className="relative flex-1 overflow-y-auto bg-zinc-50 p-6 sm:p-8 dark:bg-zinc-950"
     >
       {selectionBar && (
         <div
@@ -619,10 +1039,42 @@ function SprintWorkspace({
         </div>
       )}
 
-      <div className="mx-auto max-w-3xl space-y-6">
-        <header className="flex items-center justify-between gap-4">
+      <div className="mb-4 flex items-center">
+        <button
+          type="button"
+          onClick={onToggleHistory}
+          aria-pressed={isHistoryOpen}
+          className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium shadow-2xs transition-colors ${
+            isHistoryOpen
+              ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900"
+              : "border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          }`}
+        >
+          <svg
+            xmlns="http://www.w3.org/2000/svg"
+            viewBox="0 0 20 20"
+            fill="currentColor"
+            className="h-3.5 w-3.5"
+            aria-hidden="true"
+          >
+            <path
+              fillRule="evenodd"
+              d="M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm.75-13a.75.75 0 0 0-1.5 0v5c0 .414.336.75.75.75h4a.75.75 0 0 0 0-1.5h-3.25V5Z"
+              clipRule="evenodd"
+            />
+          </svg>
+          History
+        </button>
+      </div>
+
+      <div
+        className={`mx-auto space-y-5 transition-all ${
+          viewMode === "kanban" ? "max-w-5xl" : "max-w-3xl"
+        }`}
+      >
+        <header className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               <h1 className="text-2xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-50">
                 Sprint &amp; Todo Workspace
               </h1>
@@ -650,22 +1102,52 @@ function SprintWorkspace({
                     ? "AG-UI Ready"
                     : "Connecting"}
               </span>
+              {isHydrated && (
+                <span className="inline-flex items-center rounded-full border border-zinc-200 bg-white px-2 py-0.5 text-[11px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400">
+                  Saved locally
+                </span>
+              )}
             </div>
             <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
-              Generate todos from a prompt, highlight text to attach to chat,
-              or test Human-in-the-Loop approvals.
+              Edit tasks inline, switch between List &amp; drag-and-drop Kanban
+              views, filter tasks, or control everything from chat.
             </p>
           </div>
-          <div className="flex gap-2">
-            {tasks.length === 0 ? (
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg border border-zinc-200 bg-white p-0.5 dark:border-zinc-800 dark:bg-zinc-900">
               <button
                 type="button"
-                onClick={() => setTasks(INITIAL_TASKS)}
-                className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                onClick={() => setViewMode("list")}
+                className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                  viewMode === "list"
+                    ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                    : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                }`}
               >
-                Restore sample tasks
+                List
               </button>
-            ) : (
+              <button
+                type="button"
+                onClick={() => setViewMode("kanban")}
+                className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                  viewMode === "kanban"
+                    ? "bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                    : "text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                }`}
+              >
+                Kanban
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleResetSampleTasks}
+              className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              Reset sample
+            </button>
+            {tasks.length > 0 && (
               <button
                 type="button"
                 onClick={() => setTasks([])}
@@ -697,52 +1179,158 @@ function SprintWorkspace({
           </button>
         </form>
 
+        {/* Search & Filter Toolbar */}
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 bg-white p-3 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+          <input
+            type="text"
+            value={filters.search}
+            onChange={(e) =>
+              setFilters((prev) => ({ ...prev, search: e.target.value }))
+            }
+            placeholder="Search ID, title, or owner..."
+            className="min-w-[180px] flex-1 rounded-md border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-400 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+          />
+          <select
+            value={filters.priority}
+            onChange={(e) =>
+              setFilters((prev) => ({
+                ...prev,
+                priority: e.target.value as WorkspaceFilters["priority"],
+              }))
+            }
+            className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-xs text-zinc-700 focus:border-zinc-400 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+          >
+            <option value="all">All priorities</option>
+            <option value="high">High priority</option>
+            <option value="medium">Medium priority</option>
+            <option value="low">Low priority</option>
+          </select>
+          <select
+            value={filters.status}
+            onChange={(e) =>
+              setFilters((prev) => ({
+                ...prev,
+                status: e.target.value as WorkspaceFilters["status"],
+              }))
+            }
+            className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-xs text-zinc-700 focus:border-zinc-400 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+          >
+            <option value="all">All statuses</option>
+            <option value="todo">Todo</option>
+            <option value="in_progress">In Progress</option>
+            <option value="done">Done</option>
+          </select>
+          <select
+            value={filters.owner}
+            onChange={(e) =>
+              setFilters((prev) => ({ ...prev, owner: e.target.value }))
+            }
+            className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-xs text-zinc-700 focus:border-zinc-400 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+          >
+            <option value="all">All owners</option>
+            {distinctOwners.map((owner) => (
+              <option key={owner} value={owner}>
+                {owner}
+              </option>
+            ))}
+          </select>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={() => setFilters(DEFAULT_FILTERS)}
+              className="rounded-md px-2.5 py-1.5 text-xs font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-950/40"
+            >
+              Clear filters
+            </button>
+          )}
+          <span className="ml-auto text-xs text-zinc-500 dark:text-zinc-400">
+            Showing {filteredTasks.length} of {tasks.length}
+          </span>
+        </div>
+
+        {/* Empty State */}
         {tasks.length === 0 && streamingTasks.length === 0 ? (
           <div className="rounded-lg border border-dashed border-zinc-300 bg-white p-8 text-center text-sm text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400">
             No todo items on this page. Use the prompt bar above or ask the
-            assistant in the sidebar to create a todo list.
+            assistant in the chat popup to create a todo list.
           </div>
-        ) : (
+        ) : filteredTasks.length === 0 && streamingTasks.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-zinc-300 bg-white p-8 text-center text-sm text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400">
+            No tasks match your active filters.{" "}
+            <button
+              type="button"
+              onClick={() => setFilters(DEFAULT_FILTERS)}
+              className="font-medium text-blue-600 underline dark:text-blue-400"
+            >
+              Reset filters
+            </button>
+          </div>
+        ) : viewMode === "list" ? (
+          /* LIST VIEW */
           <ul className="space-y-3">
-            {tasks.map((task, idx) => {
+            {filteredTasks.map((task, idx) => {
               const isNew = newlyAddedIds.includes(task.id);
-              const statusStyle =
-                task.status === "done"
-                  ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
-                  : task.status === "in_progress"
-                    ? "bg-amber-100 text-amber-800 hover:bg-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-900/60"
-                    : "bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700";
+              const isEditing = editingTaskId === task.id;
 
               return (
                 <li
                   key={task.id}
                   style={isNew ? { animationDelay: `${idx * 70}ms` } : undefined}
-                  className={`flex items-center justify-between rounded-lg border bg-white p-4 shadow-xs transition-all duration-300 dark:bg-zinc-900 ${
+                  className={`rounded-lg border bg-white p-4 shadow-xs transition-all duration-300 dark:bg-zinc-900 ${
                     isNew
                       ? "animate-todo-enter border-blue-400 ring-2 ring-blue-500/20 dark:border-blue-500/70"
                       : "border-zinc-200 dark:border-zinc-800"
                   }`}
                 >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">
-                        {task.id}
-                      </span>
-                      <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                        {task.title}
-                      </span>
+                  {isEditing ? (
+                    <TaskEditForm
+                      task={task}
+                      onSave={handleSaveEditedTask}
+                      onCancel={() => setEditingTaskId(null)}
+                    />
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400">
+                            {task.id}
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${priorityBadgeClass(
+                              task.priority,
+                            )}`}
+                          >
+                            {task.priority}
+                          </span>
+                          <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                            {task.title}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                          Owner: {task.owner}
+                          {task.dueDate ? ` · Due: ${task.dueDate}` : ""}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingTaskId(task.id)}
+                          className="rounded-md border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => cycleStatus(task.id)}
+                          className={`rounded-full px-3 py-1 text-xs font-medium transition-all duration-200 active:scale-95 ${statusBadgeClass(
+                            task.status,
+                          )}`}
+                        >
+                          {task.status}
+                        </button>
+                      </div>
                     </div>
-                    <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                      Owner: {task.owner} · Priority: {task.priority}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => cycleStatus(task.id)}
-                    className={`rounded-full px-3 py-1 text-xs font-medium transition-all duration-200 active:scale-95 ${statusStyle}`}
-                  >
-                    {task.status}
-                  </button>
+                  )}
                 </li>
               );
             })}
@@ -774,25 +1362,226 @@ function SprintWorkspace({
               </li>
             ))}
           </ul>
+        ) : (
+          /* KANBAN BOARD VIEW */
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            {KANBAN_COLUMNS.map((col) => {
+              const colTasks = filteredTasks.filter(
+                (task) => task.status === col.key,
+              );
+              const colDrafts = streamingTasks.filter(
+                (draft) => (draft.status ?? "todo") === col.key,
+              );
+              const isDropTarget = dragOverColumn === col.key;
+
+              return (
+                <section
+                  key={col.key}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (dragOverColumn !== col.key) setDragOverColumn(col.key);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverColumn === col.key) setDragOverColumn(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const droppedId =
+                      e.dataTransfer.getData("text/plain") || draggedTaskId;
+                    if (droppedId) {
+                      moveTaskToStatus(droppedId, col.key);
+                    }
+                    setDraggedTaskId(null);
+                    setDragOverColumn(null);
+                  }}
+                  className={`flex min-h-[320px] flex-col rounded-xl border p-3 transition-colors ${
+                    isDropTarget
+                      ? "border-blue-400 bg-blue-50/50 dark:border-blue-500/70 dark:bg-blue-950/20"
+                      : "border-zinc-200 bg-zinc-100/70 dark:border-zinc-800 dark:bg-zinc-900/50"
+                  }`}
+                >
+                  <div className="mb-3 flex items-center justify-between px-1">
+                    <div className="flex items-center gap-2">
+                      <span className={`h-2 w-2 rounded-full ${col.accent}`} />
+                      <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-700 dark:text-zinc-300">
+                        {col.label}
+                      </h2>
+                    </div>
+                    <span className="rounded-full bg-white px-2 py-0.5 font-mono text-xs font-medium text-zinc-600 shadow-2xs dark:bg-zinc-800 dark:text-zinc-300">
+                      {colTasks.length}
+                    </span>
+                  </div>
+
+                  <div className="flex-1 space-y-2.5">
+                    {colTasks.map((task) => {
+                      const isNew = newlyAddedIds.includes(task.id);
+                      const isEditing = editingTaskId === task.id;
+
+                      return (
+                        <div
+                          key={task.id}
+                          draggable={!isEditing}
+                          onDragStart={(e) => {
+                            e.dataTransfer.setData("text/plain", task.id);
+                            setDraggedTaskId(task.id);
+                          }}
+                          onDragEnd={() => {
+                            setDraggedTaskId(null);
+                            setDragOverColumn(null);
+                          }}
+                          className={`rounded-lg border bg-white p-3.5 shadow-xs transition-all dark:bg-zinc-900 ${
+                            !isEditing ? "cursor-grab active:cursor-grabbing" : ""
+                          } ${
+                            draggedTaskId === task.id ? "opacity-50" : ""
+                          } ${
+                            isNew
+                              ? "animate-todo-enter border-blue-400 ring-2 ring-blue-500/20 dark:border-blue-500/70"
+                              : "border-zinc-200 dark:border-zinc-800"
+                          }`}
+                        >
+                          {isEditing ? (
+                            <TaskEditForm
+                              task={task}
+                              onSave={handleSaveEditedTask}
+                              onCancel={() => setEditingTaskId(null)}
+                            />
+                          ) : (
+                            <>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+                                  {task.id}
+                                </span>
+                                <span
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${priorityBadgeClass(
+                                    task.priority,
+                                  )}`}
+                                >
+                                  {task.priority}
+                                </span>
+                              </div>
+                              <p className="mt-1.5 text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                                {task.title}
+                              </p>
+                              <div className="mt-3 flex items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                                <span className="truncate">{task.owner}</span>
+                                {task.dueDate && <span>Due {task.dueDate}</span>}
+                              </div>
+                              <div className="mt-2.5 flex items-center justify-between border-t border-zinc-100 pt-2 dark:border-zinc-800">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingTaskId(task.id)}
+                                  className="text-xs font-medium text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => cycleStatus(task.id)}
+                                  className="text-xs font-medium text-blue-600 hover:text-blue-500 dark:text-blue-400"
+                                >
+                                  Move →
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {colDrafts.map((draft, idx) => (
+                      <div
+                        key={`kanban-draft-${idx}`}
+                        className="animate-todo-enter rounded-lg border border-blue-400/70 bg-white p-3.5 shadow-xs ring-2 ring-blue-500/15 dark:border-blue-500/60 dark:bg-zinc-900"
+                      >
+                        <div className="flex items-center gap-1.5 font-mono text-[11px] text-blue-600 dark:text-blue-400">
+                          <span className="h-1.5 w-1.5 animate-ping rounded-full bg-blue-500" />
+                          DRAFT
+                        </div>
+                        <p className="mt-1 text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                          {draft.title ?? "Creating task..."}
+                        </p>
+                      </div>
+                    ))}
+
+                    {colTasks.length === 0 && colDrafts.length === 0 && (
+                      <div className="flex h-24 items-center justify-center rounded-lg border border-dashed border-zinc-300/80 text-xs text-zinc-400 dark:border-zinc-800 dark:text-zinc-500">
+                        Drop tasks here
+                      </div>
+                    )}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
         )}
       </div>
     </main>
   );
 }
 
-function SidebarInputWithAttachment({
-  inputProps,
-  attachedText,
-  onClearAttachment,
-}: {
-  inputProps: CopilotChatInputProps;
+type PopupUiContextValue = {
   attachedText: string | null;
-  onClearAttachment: () => void;
-}) {
+  clearAttachment: () => void;
+  closePopup: () => void;
+};
+
+const PopupUiContext = createContext<PopupUiContextValue>({
+  attachedText: null,
+  clearAttachment: () => {},
+  closePopup: () => {},
+});
+
+function StablePopupHeader() {
+  const configuration = useCopilotChatConfiguration();
+  const { closePopup } = useContext(PopupUiContext);
+
+  const handleClose = () => {
+    configuration?.setModalOpen?.(false);
+    closePopup();
+  };
+
+  return (
+    <header
+      data-testid="copilot-modal-header"
+      className="flex items-center justify-between border-b border-zinc-200 bg-white/95 px-4 py-3.5 backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/95"
+    >
+      <span aria-hidden="true" className="w-8" />
+      <div className="text-center text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+        {configuration?.labels.modalHeaderTitle ?? "CopilotKit Chat"}
+      </div>
+      <button
+        type="button"
+        onClick={handleClose}
+        aria-label="Close chat"
+        data-testid="copilot-close-button"
+        className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+      >
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="h-4 w-4"
+          aria-hidden="true"
+        >
+          <path d="M18 6 6 18" />
+          <path d="m6 6 12 12" />
+        </svg>
+      </button>
+    </header>
+  );
+}
+
+function StablePopupInput(inputProps: CopilotChatInputProps) {
+  const { attachedText, clearAttachment } = useContext(PopupUiContext);
+
   const handleSubmit = async (message: string) => {
     if (attachedText) {
       const snippet = attachedText;
-      onClearAttachment();
+      clearAttachment();
       await inputProps.onSubmitMessage?.(
         `Regarding this attached text:\n"${snippet}"\n\n${message}`,
       );
@@ -813,9 +1602,16 @@ function SidebarInputWithAttachment({
           </div>
           <button
             type="button"
-            onClick={onClearAttachment}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              clearAttachment();
+            }}
             aria-label="Remove attached selection"
-            className="shrink-0 rounded px-1.5 py-0.5 text-zinc-500 hover:bg-zinc-200 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
+            className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-zinc-500 hover:bg-zinc-200 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
           >
             ✕
           </button>
@@ -826,28 +1622,113 @@ function SidebarInputWithAttachment({
   );
 }
 
-export default function Home() {
-  const [attachedText, setAttachedText] = useState<string | null>(null);
+function HistoryDrawerPanel({
+  isOpen,
+  onClose,
+  onOpenPopup,
+}: {
+  isOpen: boolean;
+  onClose: () => void;
+  onOpenPopup: () => void;
+}) {
+  const configuration = useCopilotChatConfiguration();
+
+  const handleThreadSelect = useCallback(
+    (threadId: string) => {
+      configuration?.setActiveThreadId(threadId, { explicit: true });
+      onOpenPopup();
+    },
+    [configuration, onOpenPopup],
+  );
+
+  const handleNewThread = useCallback(() => {
+    configuration?.startNewThread();
+    onOpenPopup();
+  }, [configuration, onOpenPopup]);
 
   return (
-    <CopilotChatConfigurationProvider>
-      <div className="flex h-dvh w-full overflow-hidden">
-        <CopilotThreadsDrawer />
-        <SprintWorkspace
-          attachedText={attachedText}
-          onAttachText={setAttachedText}
-        />
-        <CopilotSidebar
-          defaultOpen={true}
-          input={(inputProps) => (
-            <SidebarInputWithAttachment
-              inputProps={inputProps}
-              attachedText={attachedText}
-              onClearAttachment={() => setAttachedText(null)}
-            />
-          )}
+    <aside
+      aria-label="Conversation History"
+      className={
+        isOpen
+          ? "flex h-full shrink-0 flex-col border-r border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900"
+          : "hidden"
+      }
+    >
+      <div className="flex items-center justify-between border-b border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-600 dark:border-zinc-800 dark:text-zinc-300">
+        <span>Conversation History</span>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close history"
+          className="cursor-pointer rounded px-1.5 py-0.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+        >
+          ✕
+        </button>
+      </div>
+      <div className="min-h-0 flex-1">
+        <CopilotThreadsDrawer
+          label="History"
+          collapsible={false}
+          onThreadSelect={handleThreadSelect}
+          onNewThread={handleNewThread}
         />
       </div>
+    </aside>
+  );
+}
+
+export default function Home() {
+  const [attachedText, setAttachedText] = useState<string | null>(null);
+  const [isPopupOpen, setIsPopupOpen] = useState(false);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+
+  const handleAttachText = useCallback((text: string) => {
+    setAttachedText(text);
+    setIsPopupOpen(true);
+  }, []);
+
+  const clearAttachment = useCallback(() => {
+    setAttachedText(null);
+  }, []);
+
+  const closePopup = useCallback(() => {
+    setIsPopupOpen(false);
+  }, []);
+
+  const popupUiValue = useMemo(
+    () => ({
+      attachedText,
+      clearAttachment,
+      closePopup,
+    }),
+    [attachedText, clearAttachment, closePopup],
+  );
+
+  return (
+    <CopilotChatConfigurationProvider isModalDefaultOpen={false}>
+      <PopupUiContext.Provider value={popupUiValue}>
+        <div className="flex h-dvh w-full overflow-hidden">
+          <HistoryDrawerPanel
+            isOpen={isHistoryOpen}
+            onClose={() => setIsHistoryOpen(false)}
+            onOpenPopup={() => setIsPopupOpen(true)}
+          />
+          <SprintWorkspace
+            attachedText={attachedText}
+            onAttachText={handleAttachText}
+            isHistoryOpen={isHistoryOpen}
+            onToggleHistory={() => setIsHistoryOpen((prev) => !prev)}
+          />
+          <CopilotPopup
+            defaultOpen={false}
+            open={isPopupOpen}
+            onOpenChange={setIsPopupOpen}
+            header={StablePopupHeader}
+            input={StablePopupInput}
+          />
+        </div>
+      </PopupUiContext.Provider>
     </CopilotChatConfigurationProvider>
   );
 }
