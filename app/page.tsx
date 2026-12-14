@@ -48,6 +48,8 @@ type WorkspaceFilters = {
 };
 
 const STORAGE_KEY = "sprint_workspace_state_v1";
+const UNASSIGNED = "Unassigned";
+const DEFAULT_PEOPLE = ["Alex Rivera", "Samira Patel", "Jordan Lee"];
 
 const DEFAULT_FILTERS: WorkspaceFilters = {
   search: "",
@@ -62,7 +64,7 @@ const INITIAL_TASKS: SprintTask[] = [
     title: "Wire CopilotKit Intelligence runtime",
     status: "done",
     priority: "high",
-    owner: "Alex Rivera",
+    owner: UNASSIGNED,
     dueDate: "2026-12-12",
   },
   {
@@ -70,7 +72,7 @@ const INITIAL_TASKS: SprintTask[] = [
     title: "Add persistent threads drawer",
     status: "in_progress",
     priority: "high",
-    owner: "Samira Patel",
+    owner: UNASSIGNED,
     dueDate: "2026-12-15",
   },
   {
@@ -78,7 +80,7 @@ const INITIAL_TASKS: SprintTask[] = [
     title: "Verify NVIDIA NIM tool calls and dark mode",
     status: "todo",
     priority: "medium",
-    owner: "Jordan Lee",
+    owner: UNASSIGNED,
     dueDate: "2026-12-18",
   },
 ];
@@ -127,7 +129,12 @@ const todoItemInputSchema = z.object({
     .enum(["low", "medium", "high"])
     .default("medium")
     .describe("Priority level for the task"),
-  owner: z.string().default("Unassigned").describe("Owner or assignee name"),
+  owner: z
+    .string()
+    .default(UNASSIGNED)
+    .describe(
+      "Assignee name. MUST default to 'Unassigned' unless the user explicitly specifies a person to assign.",
+    ),
   status: z
     .enum(["todo", "in_progress", "done"])
     .default("todo")
@@ -290,28 +297,151 @@ function LiveTaskSync({
   return null;
 }
 
+const ADD_PERSON_VALUE = "__add_person__";
+
+function TaskAssigneeSelect({
+  value,
+  people,
+  onAssign,
+  compact = false,
+}: {
+  value: string;
+  people: string[];
+  onAssign: (person: string) => void;
+  compact?: boolean;
+}) {
+  const normalizedValue = value.trim() || UNASSIGNED;
+  const isUnassigned = normalizedValue.toLowerCase() === "unassigned";
+  const [isAddingCustom, setIsAddingCustom] = useState(false);
+  const [customName, setCustomName] = useState("");
+
+  const options = useMemo(() => {
+    const set = new Set<string>(people);
+    if (!isUnassigned) set.add(normalizedValue);
+    return Array.from(set).sort();
+  }, [people, isUnassigned, normalizedValue]);
+
+  const commitCustomPerson = () => {
+    const trimmed = customName.trim();
+    if (trimmed) {
+      onAssign(trimmed);
+    }
+    setCustomName("");
+    setIsAddingCustom(false);
+  };
+
+  if (isAddingCustom) {
+    return (
+      <span
+        className="inline-flex items-center gap-1"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <input
+          type="text"
+          autoFocus
+          value={customName}
+          onChange={(e) => setCustomName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commitCustomPerson();
+            } else if (e.key === "Escape") {
+              e.stopPropagation();
+              setCustomName("");
+              setIsAddingCustom(false);
+            }
+          }}
+          placeholder="Person name..."
+          className="w-28 rounded border border-blue-400 bg-white px-2 py-0.5 text-xs text-zinc-900 focus:outline-none dark:border-blue-500 dark:bg-zinc-950 dark:text-zinc-100"
+        />
+        <button
+          type="button"
+          onClick={commitCustomPerson}
+          className="rounded bg-zinc-900 px-1.5 py-0.5 text-[11px] font-medium text-white hover:bg-zinc-700 dark:bg-zinc-100 dark:text-zinc-900"
+        >
+          OK
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setCustomName("");
+            setIsAddingCustom(false);
+          }}
+          className="rounded px-1 py-0.5 text-[11px] text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+        >
+          ✕
+        </button>
+      </span>
+    );
+  }
+
+  return (
+    <select
+      aria-label="Assign task to person"
+      value={isUnassigned ? UNASSIGNED : normalizedValue}
+      onClick={(e) => e.stopPropagation()}
+      onChange={(e) => {
+        const selected = e.target.value;
+        if (selected === ADD_PERSON_VALUE) {
+          setIsAddingCustom(true);
+          return;
+        }
+        onAssign(selected);
+      }}
+      className={`cursor-pointer rounded-md border transition-colors focus:border-zinc-400 focus:outline-none ${
+        compact ? "max-w-[135px] px-1.5 py-0.5 text-[11px]" : "px-2 py-0.5 text-xs"
+      } ${
+        isUnassigned
+          ? "border-dashed border-zinc-300 bg-zinc-50 text-zinc-500 hover:border-zinc-400 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400"
+          : "border-blue-200 bg-blue-50/70 font-medium text-blue-700 hover:bg-blue-100/70 dark:border-blue-900/60 dark:bg-blue-950/40 dark:text-blue-300"
+      }`}
+    >
+      <option value={UNASSIGNED}>Unassigned</option>
+      {options.map((person) => (
+        <option key={person} value={person}>
+          {person}
+        </option>
+      ))}
+      <option value={ADD_PERSON_VALUE}>+ New person...</option>
+    </select>
+  );
+}
+
 function TaskEditForm({
   task,
+  people,
   onSave,
   onCancel,
 }: {
   task: SprintTask;
+  people: string[];
   onSave: (updated: SprintTask) => void;
   onCancel: () => void;
 }) {
   const [title, setTitle] = useState(task.title);
-  const [owner, setOwner] = useState(task.owner);
+  const [owner, setOwner] = useState(task.owner || UNASSIGNED);
+  const [customOwner, setCustomOwner] = useState("");
+  const [isCustomOwner, setIsCustomOwner] = useState(false);
   const [priority, setPriority] = useState<TaskPriority>(task.priority);
   const [status, setStatus] = useState<TaskStatus>(task.status);
   const [dueDate, setDueDate] = useState(task.dueDate ?? "");
 
+  const peopleOptions = useMemo(() => {
+    const set = new Set<string>(people);
+    if (task.owner && task.owner !== UNASSIGNED) set.add(task.owner);
+    return Array.from(set).sort();
+  }, [people, task.owner]);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
+    const resolvedOwner = isCustomOwner
+      ? customOwner.trim() || UNASSIGNED
+      : owner.trim() || UNASSIGNED;
     onSave({
       ...task,
       title: title.trim(),
-      owner: owner.trim() || "Unassigned",
+      owner: resolvedOwner,
       priority,
       status,
       dueDate: dueDate.trim() || undefined,
@@ -333,13 +463,48 @@ function TaskEditForm({
         className="w-full rounded-md border border-zinc-300 bg-zinc-50 px-2.5 py-1.5 text-sm text-zinc-900 focus:border-zinc-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
       />
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <input
-          type="text"
-          value={owner}
-          onChange={(e) => setOwner(e.target.value)}
-          placeholder="Owner"
-          className="rounded-md border border-zinc-300 bg-zinc-50 px-2.5 py-1.5 text-xs text-zinc-900 focus:border-zinc-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
-        />
+        {isCustomOwner ? (
+          <div className="flex items-center gap-1">
+            <input
+              type="text"
+              autoFocus
+              value={customOwner}
+              onChange={(e) => setCustomOwner(e.target.value)}
+              placeholder="New assignee..."
+              className="min-w-0 flex-1 rounded-md border border-zinc-300 bg-zinc-50 px-2.5 py-1.5 text-xs text-zinc-900 focus:border-zinc-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                setIsCustomOwner(false);
+                setCustomOwner("");
+              }}
+              className="rounded px-1.5 py-1 text-xs text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+            >
+              ✕
+            </button>
+          </div>
+        ) : (
+          <select
+            value={owner}
+            onChange={(e) => {
+              if (e.target.value === ADD_PERSON_VALUE) {
+                setIsCustomOwner(true);
+              } else {
+                setOwner(e.target.value);
+              }
+            }}
+            className="rounded-md border border-zinc-300 bg-zinc-50 px-2 py-1.5 text-xs text-zinc-900 focus:border-zinc-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+          >
+            <option value={UNASSIGNED}>Assign: Unassigned</option>
+            {peopleOptions.map((p) => (
+              <option key={p} value={p}>
+                Assign: {p}
+              </option>
+            ))}
+            <option value={ADD_PERSON_VALUE}>+ New person...</option>
+          </select>
+        )}
         <select
           value={priority}
           onChange={(e) => setPriority(e.target.value as TaskPriority)}
@@ -396,12 +561,17 @@ function SprintWorkspace({
   onToggleHistory: () => void;
 }) {
   const [tasks, setTasks] = useState<SprintTask[]>(INITIAL_TASKS);
+  const [people, setPeople] = useState<string[]>(DEFAULT_PEOPLE);
   const [viewMode, setViewMode] = useState<ViewMode>("list");
   const [filters, setFilters] = useState<WorkspaceFilters>(DEFAULT_FILTERS);
   const [isHydrated, setIsHydrated] = useState(false);
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
   const [dragOverColumn, setDragOverColumn] = useState<TaskStatus | null>(null);
+
+  const [newTaskTitle, setNewTaskTitle] = useState("");
+  const [newTaskAssignee, setNewTaskAssignee] = useState<string>(UNASSIGNED);
+  const [newTaskPriority, setNewTaskPriority] = useState<TaskPriority>("medium");
 
   const [streamingTasks, setStreamingTasks] = useState<Partial<SprintTask>[]>(
     [],
@@ -418,6 +588,12 @@ function SprintWorkspace({
   const workspaceRef = useRef<HTMLElement>(null);
   const nextIdRef = useRef(104);
 
+  const registerPerson = useCallback((name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed || trimmed.toLowerCase() === "unassigned") return;
+    setPeople((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
+  }, []);
+
   // Hydrate persisted state from localStorage on mount
   useEffect(() => {
     try {
@@ -425,15 +601,23 @@ function SprintWorkspace({
       if (raw) {
         const parsed = JSON.parse(raw) as {
           tasks?: SprintTask[];
+          people?: string[];
           viewMode?: ViewMode;
           nextId?: number;
         };
         if (Array.isArray(parsed.tasks)) {
-          setTasks(parsed.tasks);
+          const normalizedTasks = parsed.tasks.map((t) => ({
+            ...t,
+            owner: t.owner?.trim() || UNASSIGNED,
+          }));
+          setTasks(normalizedTasks);
           nextIdRef.current = Math.max(
             parsed.nextId ?? 104,
-            computeNextId(parsed.tasks),
+            computeNextId(normalizedTasks),
           );
+        }
+        if (Array.isArray(parsed.people) && parsed.people.length > 0) {
+          setPeople(parsed.people);
         }
         if (parsed.viewMode === "list" || parsed.viewMode === "kanban") {
           setViewMode(parsed.viewMode);
@@ -446,7 +630,7 @@ function SprintWorkspace({
     }
   }, []);
 
-  // Persist tasks and viewMode whenever they change after hydration
+  // Persist tasks, people, and viewMode whenever they change after hydration
   useEffect(() => {
     if (!isHydrated) return;
     try {
@@ -454,6 +638,7 @@ function SprintWorkspace({
         STORAGE_KEY,
         JSON.stringify({
           tasks,
+          people,
           viewMode,
           nextId: nextIdRef.current,
         }),
@@ -461,18 +646,22 @@ function SprintWorkspace({
     } catch {
       // Ignore storage quota errors
     }
-  }, [tasks, viewMode, isHydrated]);
+  }, [tasks, people, viewMode, isHydrated]);
 
   const { copilotkit } = useCopilotKit();
   const { agent, isReady } = useAgent();
 
   const distinctOwners = useMemo(() => {
-    const owners = new Set<string>();
+    const owners = new Set<string>([UNASSIGNED, ...people]);
     for (const t of tasks) {
       if (t.owner.trim()) owners.add(t.owner.trim());
     }
-    return Array.from(owners).sort();
-  }, [tasks]);
+    return Array.from(owners).sort((a, b) => {
+      if (a === UNASSIGNED) return -1;
+      if (b === UNASSIGNED) return 1;
+      return a.localeCompare(b);
+    });
+  }, [tasks, people]);
 
   const filteredTasks = useMemo(() => {
     const query = filters.search.trim().toLowerCase();
@@ -514,6 +703,11 @@ function SprintWorkspace({
       visibleTaskCount: filteredTasks.length,
       totalTaskCount: tasks.length,
     },
+  });
+
+  useAgentContext({
+    description: "Available team members / people who can be assigned tasks",
+    value: [UNASSIGNED, ...people],
   });
 
   useAgentContext({
@@ -684,11 +878,13 @@ function SprintWorkspace({
     handler: async ({ mode, items }) => {
       const created: SprintTask[] = items.map((item) => {
         const id = `TASK-${nextIdRef.current++}`;
+        const resolvedOwner = item.owner?.trim() || UNASSIGNED;
+        registerPerson(resolvedOwner);
         return {
           id,
           title: item.title,
           priority: item.priority ?? "medium",
-          owner: item.owner ?? "Unassigned",
+          owner: resolvedOwner,
           status: item.status ?? "todo",
           dueDate: item.dueDate,
         };
@@ -740,11 +936,13 @@ function SprintWorkspace({
     description: "Add a single todo item to the workspace list.",
     parameters: todoItemInputSchema,
     handler: async (item) => {
+      const resolvedOwner = item.owner?.trim() || UNASSIGNED;
+      registerPerson(resolvedOwner);
       const created: SprintTask = {
         id: `TASK-${nextIdRef.current++}`,
         title: item.title,
         priority: item.priority ?? "medium",
-        owner: item.owner ?? "Unassigned",
+        owner: resolvedOwner,
         status: item.status ?? "todo",
         dueDate: item.dueDate,
       };
@@ -810,6 +1008,33 @@ function SprintWorkspace({
   });
 
   useFrontendTool({
+    name: "assign_task",
+    description:
+      "Assign an existing task to a person by task ID, or set assignee to 'Unassigned' to unassign it.",
+    parameters: z.object({
+      id: z.string().describe("Exact task ID such as TASK-101"),
+      assignee: z
+        .string()
+        .default(UNASSIGNED)
+        .describe("Person name to assign, or 'Unassigned'"),
+    }),
+    handler: async ({ id, assignee }) => {
+      const resolvedOwner = assignee?.trim() || UNASSIGNED;
+      registerPerson(resolvedOwner);
+      let updated: SprintTask | undefined;
+      setTasks((prev) =>
+        prev.map((task) => {
+          if (task.id !== id) return task;
+          updated = { ...task, owner: resolvedOwner };
+          return updated;
+        }),
+      );
+      if (updated) markNewlyAdded([id]);
+      return updated ?? { error: `Task ${id} not found` };
+    },
+  });
+
+  useFrontendTool({
     name: "update_task",
     description:
       "Edit one or more fields (title, status, priority, owner, dueDate) of an existing task by its ID.",
@@ -824,13 +1049,19 @@ function SprintWorkspace({
         .enum(["low", "medium", "high"])
         .optional()
         .describe("Updated priority"),
-      owner: z.string().optional().describe("Updated owner/assignee name"),
+      owner: z
+        .string()
+        .optional()
+        .describe("Updated owner/assignee name, or 'Unassigned'"),
       dueDate: z
         .string()
         .optional()
         .describe("Updated due date (e.g. YYYY-MM-DD), or empty string to clear"),
     }),
     handler: async ({ id, title, status, priority, owner, dueDate }) => {
+      const normalizedOwner =
+        owner !== undefined ? owner.trim() || UNASSIGNED : undefined;
+      if (normalizedOwner) registerPerson(normalizedOwner);
       let updated: SprintTask | undefined;
       setTasks((prev) =>
         prev.map((task) => {
@@ -840,7 +1071,7 @@ function SprintWorkspace({
             ...(title !== undefined ? { title } : {}),
             ...(status !== undefined ? { status } : {}),
             ...(priority !== undefined ? { priority } : {}),
-            ...(owner !== undefined ? { owner } : {}),
+            ...(normalizedOwner !== undefined ? { owner: normalizedOwner } : {}),
             ...(dueDate !== undefined
               ? { dueDate: dueDate.trim() || undefined }
               : {}),
@@ -927,7 +1158,38 @@ function SprintWorkspace({
     );
   };
 
+  const assignTaskToPerson = (id: string, person: string) => {
+    const resolvedOwner = person.trim() || UNASSIGNED;
+    registerPerson(resolvedOwner);
+    setTasks((prev) =>
+      prev.map((task) =>
+        task.id === id ? { ...task, owner: resolvedOwner } : task,
+      ),
+    );
+  };
+
+  const handleAddManualTask = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedTitle = newTaskTitle.trim();
+    if (!trimmedTitle) return;
+    const resolvedOwner = newTaskAssignee.trim() || UNASSIGNED;
+    registerPerson(resolvedOwner);
+    const created: SprintTask = {
+      id: `TASK-${nextIdRef.current++}`,
+      title: trimmedTitle,
+      priority: newTaskPriority,
+      owner: resolvedOwner,
+      status: "todo",
+    };
+    setTasks((prev) => [...prev, created]);
+    setNewTaskTitle("");
+    setNewTaskAssignee(UNASSIGNED);
+    setNewTaskPriority("medium");
+    markNewlyAdded([created.id]);
+  };
+
   const handleSaveEditedTask = (updated: SprintTask) => {
+    registerPerson(updated.owner);
     setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
     setEditingTaskId(null);
     markNewlyAdded([updated.id]);
@@ -1179,6 +1441,47 @@ function SprintWorkspace({
           </button>
         </form>
 
+        {/* Manual Quick-Add Task (defaults to Unassigned) */}
+        <form
+          onSubmit={handleAddManualTask}
+          className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 bg-white p-3 shadow-xs dark:border-zinc-800 dark:bg-zinc-900"
+        >
+          <input
+            type="text"
+            value={newTaskTitle}
+            onChange={(e) => setNewTaskTitle(e.target.value)}
+            placeholder="Quick add a task..."
+            className="min-w-[180px] flex-1 rounded-md border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-zinc-400 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100 dark:placeholder:text-zinc-500"
+          />
+          <div className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+            <span>Assignee:</span>
+            <TaskAssigneeSelect
+              value={newTaskAssignee}
+              people={people}
+              onAssign={(person) => {
+                registerPerson(person);
+                setNewTaskAssignee(person);
+              }}
+            />
+          </div>
+          <select
+            value={newTaskPriority}
+            onChange={(e) => setNewTaskPriority(e.target.value as TaskPriority)}
+            className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-xs text-zinc-700 focus:border-zinc-400 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+          >
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+          </select>
+          <button
+            type="submit"
+            disabled={!newTaskTitle.trim()}
+            className="rounded-md border border-zinc-300 bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
+          >
+            + Add Task
+          </button>
+        </form>
+
         {/* Search & Filter Toolbar */}
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 bg-white p-3 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
           <input
@@ -1285,6 +1588,7 @@ function SprintWorkspace({
                   {isEditing ? (
                     <TaskEditForm
                       task={task}
+                      people={people}
                       onSave={handleSaveEditedTask}
                       onCancel={() => setEditingTaskId(null)}
                     />
@@ -1306,10 +1610,17 @@ function SprintWorkspace({
                             {task.title}
                           </span>
                         </div>
-                        <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                          Owner: {task.owner}
-                          {task.dueDate ? ` · Due: ${task.dueDate}` : ""}
-                        </p>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+                          <span>Assigned to:</span>
+                          <TaskAssigneeSelect
+                            value={task.owner}
+                            people={people}
+                            onAssign={(person) =>
+                              assignTaskToPerson(task.id, person)
+                            }
+                          />
+                          {task.dueDate && <span>· Due: {task.dueDate}</span>}
+                        </div>
                       </div>
                       <div className="flex items-center gap-2">
                         <button
@@ -1442,6 +1753,7 @@ function SprintWorkspace({
                           {isEditing ? (
                             <TaskEditForm
                               task={task}
+                              people={people}
                               onSave={handleSaveEditedTask}
                               onCancel={() => setEditingTaskId(null)}
                             />
@@ -1462,8 +1774,15 @@ function SprintWorkspace({
                               <p className="mt-1.5 text-sm font-medium text-zinc-900 dark:text-zinc-100">
                                 {task.title}
                               </p>
-                              <div className="mt-3 flex items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
-                                <span className="truncate">{task.owner}</span>
+                              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                                <TaskAssigneeSelect
+                                  value={task.owner}
+                                  people={people}
+                                  compact
+                                  onAssign={(person) =>
+                                    assignTaskToPerson(task.id, person)
+                                  }
+                                />
                                 {task.dueDate && <span>Due {task.dueDate}</span>}
                               </div>
                               <div className="mt-2.5 flex items-center justify-between border-t border-zinc-100 pt-2 dark:border-zinc-800">
